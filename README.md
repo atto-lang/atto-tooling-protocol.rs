@@ -27,3 +27,7 @@ Run the Rust tests with `cargo test --locked`.
 ## Future work
 
 This is a standalone fixture format. Compiler adapters, source-fact schemas and shared protocol adoption are future work.
+
+## Input limits
+
+Standard input is limited to 1 MiB.
