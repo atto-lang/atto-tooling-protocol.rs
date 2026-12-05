@@ -19,3 +19,43 @@ function test(){
  return {cases,scope:"synthetic compiler facts; no trusted provenance, parser, actual completion or authority grant"};
 }
 console.log(JSON.stringify(test()));
+
+// Companion to #4's experimental evidence admission. Exact identity fields are abstract values; no authenticated producer or concurrent store is modeled.
+function auditPublicationBinding() {
+    const fields=["source","compiler","configuration","artifact","manifest","backend","target","store","unit","epoch","request"];
+    const a=Object.fromEntries(fields.map(k=>[k,1]));
+    const fieldsEqual=(x,y,omit)=>fields.every(k=>k===omit||x[k]===y[k]);
+    const admit=(active,response,complete,omit)=>!fieldsEqual(active,response,omit)?"stale":complete?"joinable":"unknown";
+    let cases=0,accepted=0,unknown=0,stale=0;
+    const omissionWitnesses=Object.fromEntries(fields.map(k=>[k,0]));
+    for(let mask=0;mask<(1<<fields.length);mask++){
+        const b=Object.fromEntries(fields.map((k,i)=>[k,1+((mask>>i)&1)]));
+        for(const complete of [false,true]){
+            const expected=mask===0?(complete?"joinable":"unknown"):"stale";
+            const got=admit(a,b,complete);
+            if(got!==expected)throw Error("identity oracle mismatch");
+            cases++;
+            if(got==="joinable")accepted++;
+            else if(got==="unknown")unknown++;
+            else stale++;
+            if(complete&&mask!==0)for(const k of fields)if(admit(a,b,complete,k)==="joinable")omissionWitnesses[k]++;
+        }
+    }
+    if(Object.values(omissionWitnesses).some(x=>x!==1))throw Error("omission mutation not uniquely detected");
+    // Separate publication model: content can return to a previous revision (ABA).
+    // Generation is scoped to a store lifetime; a new store cannot recycle old results.
+    let aba=0,storeReuse=0;
+    for(let request=1;request<=2;request++)for(let first=1;first<=2;first++){
+        const original={...a,request,source:first};
+        const middle={...original,source:3-first,epoch:2};
+        const returned={...original,epoch:3};
+        if(admit(middle,original,true)!=="stale"||admit(returned,original,true)!=="stale")throw Error("late result");
+        if(admit(returned,original,true,"epoch")!=="joinable")throw Error("ABA mutant escaped");
+        aba++;
+        const replacement={...original,store:2};
+        if(admit(replacement,original,true)!=="stale"||admit(replacement,original,true,"store")!=="joinable")throw Error("store reuse");
+        storeReuse++;
+    }
+    return {cases,accepted,unknown,stale,omissionWitnesses,aba,storeReuse,scope:"finite identity equality and publication history; no authentication or actual concurrent store"};
+}
+console.log(JSON.stringify(auditPublicationBinding()));
