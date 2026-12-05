@@ -142,3 +142,160 @@ mod tests {
         assert!(decode_stream("v1 1 1 a send -\nv1 2 1 a timer -").is_err());
     }
 }
+
+pub mod evidence {
+    //! Candidate host-only evidence admission; not an authenticated wire format.
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Build<'a> {
+        pub source: &'a str,
+        pub compiler: &'a str,
+        pub configuration: &'a str,
+        pub artifact: &'a str,
+        pub semantic_manifest: &'a str,
+        pub backend: &'a str,
+        pub target: &'a str,
+    }
+
+    fn digest(value: &str) -> bool {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    fn token(value: &str) -> bool {
+        !value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+
+    impl Build<'_> {
+        fn valid(&self) -> bool {
+            [
+                self.source,
+                self.compiler,
+                self.configuration,
+                self.artifact,
+                self.semantic_manifest,
+            ]
+            .into_iter()
+            .all(digest)
+                && token(self.backend)
+                && token(self.target)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Completeness {
+        Complete,
+        Partial,
+        Unsupported,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Admission {
+        JoinableObservation,
+        Unknown,
+        Stale,
+        Invalid,
+    }
+
+    /// Compare caller-supplied SHA-256 identities, not merely source revisions.
+    /// A complete observation is not a proof, and this does not authenticate
+    /// a producer, digest contents, or establish completeness.
+    pub fn admit_observation(
+        expected: &Build<'_>,
+        expected_run: &str,
+        actual: &Build<'_>,
+        actual_run: &str,
+        completeness: Completeness,
+    ) -> Admission {
+        if !expected.valid() || !actual.valid() || !token(expected_run) || !token(actual_run) {
+            return Admission::Invalid;
+        }
+        if expected != actual || expected_run != actual_run {
+            return Admission::Stale;
+        }
+        match completeness {
+            Completeness::Complete => Admission::JoinableObservation,
+            Completeness::Partial | Completeness::Unsupported => Admission::Unknown,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        fn build() -> Build<'static> {
+            Build {
+                source: A,
+                compiler: A,
+                configuration: A,
+                artifact: A,
+                semantic_manifest: A,
+                backend: "rs",
+                target: "wasm32",
+            }
+        }
+
+        #[test]
+        fn rejects_every_mixed_identity_and_incomplete_observation() {
+            let expected = build();
+            for mask in 0u16..256 {
+                let change = |bit: u32| if mask & (1 << bit) == 0 { A } else { B };
+                let actual = Build {
+                    source: change(0),
+                    compiler: change(1),
+                    configuration: change(2),
+                    artifact: change(3),
+                    semantic_manifest: change(4),
+                    backend: if mask & 32 == 0 { "rs" } else { "java" },
+                    target: if mask & 64 == 0 { "wasm32" } else { "native" },
+                };
+                let run = if mask & 128 == 0 { "run-1" } else { "run-2" };
+                for complete in [
+                    Completeness::Complete,
+                    Completeness::Partial,
+                    Completeness::Unsupported,
+                ] {
+                    let want = match (mask, complete) {
+                        (0, Completeness::Complete) => Admission::JoinableObservation,
+                        (0, _) => Admission::Unknown,
+                        _ => Admission::Stale,
+                    };
+                    assert_eq!(
+                        admit_observation(&expected, "run-1", &actual, run, complete),
+                        want
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn rejects_malformed_even_if_both_identities_match() {
+            for invalid in [
+                "",
+                "abc",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ] {
+                let mut identity = build();
+                identity.artifact = invalid;
+                assert_eq!(
+                    admit_observation(&identity, "run", &identity, "run", Completeness::Complete),
+                    Admission::Invalid
+                );
+            }
+            let identity = build();
+            assert_eq!(
+                admit_observation(&identity, "a\nb", &identity, "a\nb", Completeness::Complete),
+                Admission::Invalid
+            );
+        }
+    }
+}
