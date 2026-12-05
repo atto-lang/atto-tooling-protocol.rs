@@ -225,6 +225,60 @@ pub mod evidence {
         }
     }
 
+    /// Candidate identity of a semantic query result, bound to a single
+    /// immutable publication. The store token identifies a non-reused store
+    /// lifetime, not a file path; the unit token is opaque, not a source path.
+    /// Epoch and request are positive and must not be reused within their
+    /// scopes. This API compares asserted identities; it does not allocate
+    /// them, authenticate a producer, or provide atomic database publication.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SemanticQuery<'a> {
+        pub build: Build<'a>,
+        pub store: &'a str,
+        pub unit: &'a str,
+        pub epoch: u64,
+        pub request: u64,
+    }
+
+    impl SemanticQuery<'_> {
+        fn valid(&self) -> bool {
+            self.build.valid()
+                && token(self.store)
+                && token(self.unit)
+                && self.epoch != 0
+                && self.request != 0
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QueryAdmission {
+        JoinableResult,
+        Unknown,
+        Stale,
+        Invalid,
+    }
+
+    /// Compare the identity captured by a response to the currently active
+    /// request and publication, including the epoch even if the source bytes
+    /// returned to an older revision. Callers must obtain the active identity
+    /// and publish/use the result within an appropriate atomic boundary.
+    pub fn admit_semantic_query(
+        active: &SemanticQuery<'_>,
+        response: &SemanticQuery<'_>,
+        completeness: Completeness,
+    ) -> QueryAdmission {
+        if !active.valid() || !response.valid() {
+            return QueryAdmission::Invalid;
+        }
+        if active != response {
+            return QueryAdmission::Stale;
+        }
+        match completeness {
+            Completeness::Complete => QueryAdmission::JoinableResult,
+            Completeness::Partial | Completeness::Unsupported => QueryAdmission::Unknown,
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -297,5 +351,101 @@ pub mod evidence {
                 Admission::Invalid
             );
         }
+        fn query() -> SemanticQuery<'static> {
+            SemanticQuery {
+                build: build(),
+                store: "store-1",
+                unit: "unit-1",
+                epoch: 1,
+                request: 1,
+            }
+        }
+
+        #[test]
+        fn semantic_query_identity_exhaustive_mismatch_masks() {
+            let active = query();
+            for mask in 0u16..2048 {
+                let digest = |bit: u32| if mask & (1 << bit) == 0 { A } else { B };
+                let response = SemanticQuery {
+                    build: Build {
+                        source: digest(0),
+                        compiler: digest(1),
+                        configuration: digest(2),
+                        artifact: digest(3),
+                        semantic_manifest: digest(4),
+                        backend: if mask & 32 == 0 { "rs" } else { "java" },
+                        target: if mask & 64 == 0 { "wasm32" } else { "native" },
+                    },
+                    store: if mask & 128 == 0 { "store-1" } else { "store-2" },
+                    unit: if mask & 256 == 0 { "unit-1" } else { "unit-2" },
+                    epoch: if mask & 512 == 0 { 1 } else { 2 },
+                    request: if mask & 1024 == 0 { 1 } else { 2 },
+                };
+                for complete in [
+                    Completeness::Complete,
+                    Completeness::Partial,
+                    Completeness::Unsupported,
+                ] {
+                    let expected = match (mask, complete) {
+                        (0, Completeness::Complete) => QueryAdmission::JoinableResult,
+                        (0, _) => QueryAdmission::Unknown,
+                        _ => QueryAdmission::Stale,
+                    };
+                    assert_eq!(
+                        admit_semantic_query(&active, &response, complete),
+                        expected,
+                        "mask={mask} completeness={complete:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn rejects_revision_aba_and_restarted_store() {
+            let old = query();
+            let mut active = old.clone();
+            active.build.source = B;
+            active.epoch = 2;
+            assert_eq!(
+                admit_semantic_query(&active, &old, Completeness::Complete),
+                QueryAdmission::Stale
+            );
+            active.build.source = A;
+            active.epoch = 3;
+            assert_eq!(
+                admit_semantic_query(&active, &old, Completeness::Complete),
+                QueryAdmission::Stale
+            );
+            active = old.clone();
+            active.store = "store-2";
+            assert_eq!(
+                admit_semantic_query(&active, &old, Completeness::Complete),
+                QueryAdmission::Stale
+            );
+        }
+
+        #[test]
+        fn rejects_invalid_identities_before_join() {
+            let good = query();
+            let mut bad = good.clone();
+            for field in 0..4 {
+                match field {
+                    0 => bad.epoch = 0,
+                    1 => bad.request = 0,
+                    2 => bad.store = "",
+                    _ => bad.unit = "invalid/unit",
+                }
+                assert_eq!(
+                    admit_semantic_query(&bad, &bad, Completeness::Complete),
+                    QueryAdmission::Invalid
+                );
+                assert_eq!(
+                    admit_semantic_query(&good, &bad, Completeness::Complete),
+                    QueryAdmission::Invalid
+                );
+                bad = good.clone();
+            }
+        }
+
     }
 }
