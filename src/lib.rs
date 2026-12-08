@@ -90,8 +90,14 @@ impl fmt::Display for Event<'_> {
     }
 }
 
-/// Validate a complete stream before returning any decoded records.
+/// Maximum accepted encoded stream size in bytes, including comments and whitespace.
+pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
+
+/// Validate a bounded, complete stream before returning records.
 pub fn decode_stream(input: &str) -> Result<Vec<Event<'_>>, String> {
+    if input.len() > MAX_STREAM_BYTES {
+        return Err("event stream exceeds byte limit".into());
+    }
     let mut records = Vec::new();
     let mut known = BTreeSet::new();
     let mut last_tick = 0;
@@ -134,6 +140,19 @@ mod tests {
                 .join("\n"),
             source
         );
+    }
+
+    #[test]
+    fn library_enforces_byte_limit_before_parsing() {
+        let exact = " ".repeat(MAX_STREAM_BYTES);
+        assert!(decode_stream(&exact).unwrap().is_empty());
+        let oversized = " ".repeat(MAX_STREAM_BYTES + 1);
+        assert!(decode_stream(&oversized).is_err());
+        let unicode = "β".repeat(MAX_STREAM_BYTES / 2 + 1);
+        assert!(decode_stream(&unicode).is_err());
+        let mut valid_prefix = String::from("v1 1 1 actor send -\n");
+        valid_prefix.push_str(&" ".repeat(MAX_STREAM_BYTES));
+        assert!(decode_stream(&valid_prefix).is_err());
     }
 
     #[test]
