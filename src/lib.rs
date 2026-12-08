@@ -39,8 +39,21 @@ pub struct Event<'a> {
 
 impl<'a> Event<'a> {
     pub fn decode(text: &'a str) -> Result<Self, &'static str> {
-        let fields: Vec<_> = text.split_ascii_whitespace().collect();
-        let ["v1", tick, id, actor, kind, cause] = fields.as_slice() else {
+        if text.len() > MAX_STREAM_BYTES {
+            return Err("event exceeds byte limit");
+        }
+        // Inspect at most seven tokens; malformed input cannot allocate a
+        // vector of every whitespace-separated field.
+        let mut fields = text.split_ascii_whitespace();
+        let (Some("v1"), Some(tick), Some(id), Some(actor), Some(kind), Some(cause), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
             return Err("expected v1 TICK ID ACTOR KIND CAUSE");
         };
         let tick = tick.parse().map_err(|_| "invalid tick")?;
@@ -58,7 +71,7 @@ impl<'a> Event<'a> {
         {
             return Err("invalid actor identifier");
         }
-        let cause = if *cause == "-" {
+        let cause = if cause == "-" {
             None
         } else {
             Some(positive_id(cause)?)
@@ -153,6 +166,18 @@ mod tests {
         let mut valid_prefix = String::from("v1 1 1 actor send -\n");
         valid_prefix.push_str(&" ".repeat(MAX_STREAM_BYTES));
         assert!(decode_stream(&valid_prefix).is_err());
+    }
+
+    #[test]
+    fn standalone_decoder_has_same_byte_budget_and_exact_arity() {
+        let valid = "v1 1 1 a send -";
+        let exact = format!("{valid}{}", " ".repeat(MAX_STREAM_BYTES - valid.len()));
+        assert!(Event::decode(&exact).is_ok());
+        assert!(Event::decode(&(exact + " ")).is_err());
+        assert!(Event::decode(&format!("{valid} extra")).is_err());
+        assert!(Event::decode(&"x ".repeat(MAX_STREAM_BYTES / 2)).is_err());
+        assert!(Event::decode("v1 1 1 a send").is_err());
+        assert!(Event::decode("v1\t1\t1\ta\tsend\t-").is_ok());
     }
 
     #[test]
@@ -465,6 +490,5 @@ pub mod evidence {
                 bad = good.clone();
             }
         }
-
     }
 }
