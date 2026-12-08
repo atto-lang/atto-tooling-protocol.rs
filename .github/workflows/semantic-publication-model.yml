@@ -27,6 +27,7 @@ jobs:
         run: |
           node research/2026-12/semantic-query-revision.mjs
           node research/2026-12/publication-interleaving.mjs
+          node research/2026-12/event-token-admission.mjs
       - name: Check exact SMT outcomes and negative controls
         run: |
           set -euo pipefail
