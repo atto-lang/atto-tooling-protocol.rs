@@ -1,0 +1,143 @@
+; Atto/Windsurf: abstract revision-bound publication contract.
+; MODEL_ONLY: atomic serialized transitions; no production refinement claim.
+; An incarnation is never reused; revision and request counters are checked u64.
+; EDIT invalidates pending/visible work. REFRESH supersedes previous work.
+; SWITCH increments workspace incarnation, resets local counters. COMPLETE consumes
+; exactly one current pending request. Rejected events preserve the entire state.
+(set-logic QF_LIA)
+(define-fun MAX () Int 18446744073709551615)
+(define-fun bounded ((x Int)) Bool (and (<= 0 x) (<= x MAX)))
+(declare-const epoch Int)
+(declare-const rev Int)
+(declare-const ticket Int)
+(declare-const pending Bool)
+(declare-const visible Bool)
+(declare-const pubEpoch Int)
+(declare-const pubRev Int)
+(declare-const pubTicket Int)
+(declare-const reqEpoch Int)
+(declare-const reqRev Int)
+(declare-const reqTicket Int)
+(declare-const event Int)
+; 0 edit, 1 refresh, 2 switch, 3 completion; everything else is rejected.
+(define-fun wellformed () Bool
+  (and (bounded epoch) (bounded rev) (bounded ticket)
+       (bounded pubEpoch) (bounded pubRev) (bounded pubTicket)
+       (not (and pending visible))
+       (=> visible (and (= pubEpoch epoch) (= pubRev rev) (= pubTicket ticket)))))
+(assert wellformed)
+(define-fun edit () Bool (and (= event 0) (< rev MAX)))
+(define-fun refresh () Bool (and (= event 1) (< ticket MAX)))
+(define-fun switch () Bool (and (= event 2) (< epoch MAX)))
+(define-fun matching () Bool (and (= reqEpoch epoch) (= reqRev rev) (= reqTicket ticket)))
+(define-fun complete () Bool (and (= event 3) pending matching))
+(define-fun accepted () Bool (or edit refresh switch complete))
+(define-fun epoch1 () Int (ite switch (+ epoch 1) epoch))
+(define-fun rev1 () Int (ite switch 0 (ite edit (+ rev 1) rev)))
+(define-fun ticket1 () Int (ite switch 0 (ite refresh (+ ticket 1) ticket)))
+(define-fun pending1 () Bool (ite accepted refresh pending))
+(define-fun visible1 () Bool (ite accepted complete visible))
+(define-fun pubEpoch1 () Int (ite complete reqEpoch pubEpoch))
+(define-fun pubRev1 () Int (ite complete reqRev pubRev))
+(define-fun pubTicket1 () Int (ite complete reqTicket pubTicket))
+(define-fun invariant1 () Bool
+  (and (bounded epoch1) (bounded rev1) (bounded ticket1)
+       (bounded pubEpoch1) (bounded pubRev1) (bounded pubTicket1)
+       (not (and pending1 visible1))
+       (=> visible1 (and (= pubEpoch1 epoch1) (= pubRev1 rev1) (= pubTicket1 ticket1)))))
+; Consistency control: a well-formed state is satisfiable.
+(check-sat)
+; 1. Inductive state invariant: counters in range, published identity current.
+(push)
+(assert (not invariant1))
+(check-sat)
+(pop)
+; 2. A matching pending completion is always admitted.
+(push)
+(assert (and (= event 3) pending matching (not complete)))
+(check-sat)
+(pop)
+; 3. Stale/foreign completion is never admitted.
+(push)
+(assert (and (= event 3) (not matching) complete))
+(check-sat)
+(pop)
+; 4. Rejection is an exact state-preserving operation.
+(push)
+(assert (and (not accepted)
+  (or (distinct epoch1 epoch) (distinct rev1 rev) (distinct ticket1 ticket)
+      (distinct pending1 pending) (distinct visible1 visible)
+      (distinct pubEpoch1 pubEpoch) (distinct pubRev1 pubRev) (distinct pubTicket1 pubTicket))))
+(check-sat)
+(pop)
+; 5. Replaying the just-consumed completion cannot publish again.
+(push)
+(assert complete)
+(assert (and pending1 (= reqEpoch epoch1) (= reqRev rev1) (= reqTicket ticket1)))
+(check-sat)
+(pop)
+; 6. Any accepted edit, refresh or workspace switch hides the previous result.
+(push)
+(assert (and (or edit refresh switch) visible1))
+(check-sat)
+(pop)
+; 7. An accepted edit or workspace switch cancels outstanding work.
+(push)
+(assert (and (or edit switch) pending1))
+(check-sat)
+(pop)
+; 8. A refresh creates one pending request with a strictly greater local ticket.
+(push)
+(assert refresh)
+(assert (or (not pending1) (<= ticket1 ticket)))
+(check-sat)
+(pop)
+; 9. Workspace switch cannot reuse its old incarnation.
+(push)
+(assert (and switch (<= epoch1 epoch)))
+(check-sat)
+(pop)
+; 10. Each saturated increment is rejected (not wrapped).
+(push)
+(assert accepted)
+(assert (or (and (= event 0) (= rev MAX))
+            (and (= event 1) (= ticket MAX))
+            (and (= event 2) (= epoch MAX))))
+(check-sat)
+(pop)
+; 11. A successful completion consumes the pending request and exposes its result.
+(push)
+(assert complete)
+(assert (or pending1 (not visible1) (distinct pubEpoch1 reqEpoch)
+            (distinct pubRev1 reqRev) (distinct pubTicket1 reqTicket)))
+(check-sat)
+(pop)
+; Negative controls: each defective guard admits an otherwise rejected request.
+; Mutant 1: omit epoch (cross-workspace result).
+(push)
+(assert (and (= event 3) pending (= reqRev rev) (= reqTicket ticket)
+             (distinct reqEpoch epoch) (bounded reqEpoch) (not complete)))
+(check-sat)
+(pop)
+; Mutant 2: omit revision (obsolete document result).
+(push)
+(assert (and (= event 3) pending (= reqEpoch epoch) (= reqTicket ticket)
+             (distinct reqRev rev) (bounded reqRev) (not complete)))
+(check-sat)
+(pop)
+; Mutant 3: omit ticket (superseded refresh).
+(push)
+(assert (and (= event 3) pending (= reqEpoch epoch) (= reqRev rev)
+             (distinct reqTicket ticket) (bounded reqTicket) (not complete)))
+(check-sat)
+(pop)
+; Mutant 4: omit pending (duplicate or unsolicited completion).
+(push)
+(assert (and (= event 3) (not pending) matching (not complete)))
+(check-sat)
+(pop)
+; Mutant 5: unchecked wrap at saturated revision.
+(push)
+(assert (and (= event 0) (= rev MAX) (= (mod (+ rev 1) (+ MAX 1)) 0) (not edit)))
+(check-sat)
+(pop)
