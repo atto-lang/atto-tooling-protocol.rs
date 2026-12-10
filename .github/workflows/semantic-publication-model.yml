@@ -37,3 +37,14 @@ jobs:
           z3 -smt2 research/2026-12/semantic-query-identity.smt2 | tee /tmp/semantic-results
           { for i in $(seq 1 11); do echo unsat; done; for i in $(seq 1 11); do echo sat; done; printf '%s\n' unsat unsat unsat unsat sat; } > /tmp/semantic-expected
           diff -u /tmp/semantic-expected /tmp/semantic-results
+      - name: Execute lifecycle models and check exact solver transcript
+        run: |
+          set -euo pipefail
+          test "$(git hash-object research/2026-12/editor-publication-lifecycle.mjs)" = c048273b71e7ae6f293c155619fdc36077053fbf
+          test "$(git hash-object research/2026-12/editor-revision-publication.smt2)" = bc7647aa75b962be733bc7962d64cf824f3c065c
+          node --test research/2026-12/editor-publication-lifecycle.mjs
+          node --jitless --test research/2026-12/editor-publication-lifecycle.mjs
+          timeout 30s z3 -smt2 research/2026-12/editor-revision-publication.smt2 | tee /tmp/lifecycle-results
+          { echo sat; for i in $(seq 1 11); do echo unsat; done; for i in $(seq 1 5); do echo sat; done; } > /tmp/lifecycle-expected
+          diff -u /tmp/lifecycle-expected /tmp/lifecycle-results
+          git diff --exit-code
